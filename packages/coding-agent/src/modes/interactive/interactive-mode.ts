@@ -76,7 +76,11 @@ import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import { createCompactionSummaryMessage } from "../../core/messages.ts";
-import { defaultModelPerProvider, findExactModelReferenceMatch, resolveModelScope } from "../../core/model-resolver.ts";
+import {
+	defaultModelPerProvider,
+	findExactModelReferenceMatch,
+	resolveModelScopeWithDiagnostics,
+} from "../../core/model-resolver.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
@@ -4463,44 +4467,35 @@ export class InteractiveMode {
 		// Get all available models
 		await this.session.modelRuntime.refresh();
 		const allModels = [...(await this.session.modelRuntime.getAvailable())];
+		const allModelIds = new Set(allModels.map((model) => `${model.provider}/${model.id}`));
 
-		if (allModels.length === 0) {
+		const configuredPatterns = this.settingsManager.getEnabledModels() ?? [];
+		const sessionScopedModels = this.session.scopedModels;
+		if (allModels.length === 0 && configuredPatterns.length === 0 && sessionScopedModels.length === 0) {
 			this.showStatus("No models available");
 			return;
 		}
 
-		// Check if session has scoped models (from previous session-only changes or CLI --models)
-		const sessionScopedModels = this.session.scopedModels;
-		const hasSessionScope = sessionScopedModels.length > 0;
-
-		// Build enabled model IDs from session state or settings
-		let currentEnabledIds: string[] | null = null;
-
-		if (hasSessionScope) {
-			// Use current session's scoped models
-			currentEnabledIds = sessionScopedModels.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`);
-		} else {
-			// Fall back to settings
-			const patterns = this.settingsManager.getEnabledModels();
-			if (patterns !== undefined && patterns.length > 0) {
-				const scopedModels = await resolveModelScope(patterns, this.session.modelRuntime);
-				currentEnabledIds = scopedModels.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`);
-			}
-		}
+		const configuredScope = await resolveModelScopeWithDiagnostics(configuredPatterns, this.session.modelRuntime);
+		const unresolvedPatterns = configuredScope.diagnostics
+			.filter((diagnostic) => diagnostic.code === "no-match")
+			.map((diagnostic) => diagnostic.pattern);
+		const currentEnabledIds: string[] | null =
+			sessionScopedModels.length > 0
+				? [...sessionScopedModels.map(({ model }) => `${model.provider}/${model.id}`), ...unresolvedPatterns]
+				: configuredPatterns.length > 0
+					? [
+							...configuredScope.scopedModels.map(({ model }) => `${model.provider}/${model.id}`),
+							...unresolvedPatterns,
+						]
+					: null;
 
 		// Helper to update session's scoped models (session-only, no persist)
 		const updateSessionModels = async (enabledIds: string[] | null) => {
-			currentEnabledIds = enabledIds === null ? null : [...enabledIds];
-			if (enabledIds && enabledIds.length > 0 && enabledIds.length < allModels.length) {
-				const newScopedModels = await resolveModelScope(enabledIds, this.session.modelRuntime);
-				this.session.setScopedModels(
-					newScopedModels.map((sm) => ({
-						model: sm.model,
-						thinkingLevel: sm.thinkingLevel,
-					})),
-				);
+			const scope = await resolveModelScopeWithDiagnostics(enabledIds ?? [], this.session.modelRuntime);
+			if (scope.scopedModels.length > 0 && scope.scopedModels.length < allModels.length) {
+				this.session.setScopedModels(scope.scopedModels);
 			} else {
-				// All enabled or none enabled = no filter
 				this.session.setScopedModels([]);
 			}
 			await this.updateAvailableProviderCount();
@@ -4518,11 +4513,11 @@ export class InteractiveMode {
 						await updateSessionModels(enabledIds);
 					},
 					onPersist: (enabledIds) => {
-						// Persist to settings
-						const newPatterns =
-							enabledIds === null || enabledIds.length === allModels.length
-								? undefined // All enabled = clear filter
-								: enabledIds;
+						const allEnabled =
+							enabledIds !== null &&
+							enabledIds.length === allModels.length &&
+							enabledIds.every((id) => allModelIds.has(id));
+						const newPatterns = enabledIds === null || allEnabled ? undefined : enabledIds;
 						this.settingsManager.setEnabledModels(newPatterns ? [...newPatterns] : undefined);
 						this.showStatus("Model selection saved to settings");
 					},

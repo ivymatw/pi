@@ -209,6 +209,17 @@ describe("parseModelPattern", () => {
 });
 
 describe("resolveModelScopeWithDiagnostics", () => {
+	test("returns an empty resolution without loading available models when no patterns are configured", async () => {
+		const getAvailable = vi.fn();
+		const registry = { getAvailable } as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];
+
+		await expect(resolveModelScopeWithDiagnostics([], registry)).resolves.toEqual({
+			scopedModels: [],
+			diagnostics: [],
+		});
+		expect(getAvailable).not.toHaveBeenCalled();
+	});
+
 	test("returns scoped models and structured diagnostics without writing console warnings", async () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
@@ -224,11 +235,13 @@ describe("resolveModelScopeWithDiagnostics", () => {
 			expect(result.diagnostics).toEqual([
 				{
 					type: "warning",
+					code: "invalid-thinking-level",
 					message: 'Invalid thinking level "invalid" in pattern "gpt-4o:invalid". Using default instead.',
 					pattern: "gpt-4o:invalid",
 				},
 				{
 					type: "warning",
+					code: "no-match",
 					message: 'No models match pattern "missing"',
 					pattern: "missing",
 				},
