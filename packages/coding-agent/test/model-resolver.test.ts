@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import {
 	defaultModelPerProvider,
 	findInitialModel,
+	type ModelScopeDiagnostic,
 	parseModelPattern,
 	resolveCliModel,
 	resolveModelScope,
@@ -209,6 +210,16 @@ describe("parseModelPattern", () => {
 });
 
 describe("resolveModelScopeWithDiagnostics", () => {
+	test("keeps diagnostic codes optional for existing consumers", () => {
+		const diagnostic: ModelScopeDiagnostic = {
+			type: "warning",
+			message: 'No models match pattern "missing"',
+			pattern: "missing",
+		};
+
+		expect(diagnostic.code).toBeUndefined();
+	});
+
 	test("returns an empty resolution without loading available models when no patterns are configured", async () => {
 		const getAvailable = vi.fn();
 		const registry = { getAvailable } as unknown as Parameters<typeof resolveModelScopeWithDiagnostics>[1];

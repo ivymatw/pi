@@ -52,7 +52,11 @@ import {
 	VERSION,
 } from "../../config.ts";
 import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
-import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
+import {
+	type AgentSessionRuntime,
+	type AgentSessionRuntimeDiagnostic,
+	SessionImportFileNotFoundError,
+} from "../../core/agent-session-runtime.ts";
 import {
 	CACHE_TTL_MS,
 	type CacheMiss,
@@ -299,6 +303,11 @@ function formatLoginProviderCompletionDescription(provider: LoginProviderComplet
 	return provider.name === provider.id ? authTypes : `${provider.name} · ${authTypes}`;
 }
 
+type ActiveModelScope = {
+	source: "cli" | "settings" | "session";
+	patterns: string[];
+};
+
 /**
  * Options for InteractiveMode initialization.
  */
@@ -317,6 +326,8 @@ export interface InteractiveModeOptions {
 	initialMessages?: string[];
 	/** Force verbose startup (overrides quietStartup setting) */
 	verbose?: boolean;
+	/** Explicit CLI model patterns, which override settings-backed scope patterns. */
+	cliModelScopePatterns?: string[];
 }
 
 export class InteractiveMode {
@@ -429,6 +440,7 @@ export class InteractiveMode {
 	private options: InteractiveModeOptions;
 	private autoTrustOnReloadCwd: string | undefined;
 	private themeController: InteractiveThemeController;
+	private activeModelScope: ActiveModelScope | null = null;
 
 	// Convenience accessors
 	private get session(): AgentSession {
@@ -448,12 +460,11 @@ export class InteractiveMode {
 		this.runtimeHost = runtimeHost;
 		this.options = options;
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
+		this.resetActiveModelScope();
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.resetExtensionUI();
 		});
-		this.runtimeHost.setRebindSession(async () => {
-			await this.rebindCurrentSession({ renderBeforeBind: true });
-		});
+		this.runtimeHost.setRebindSession(async () => this.rebindAfterRuntimeReplacement());
 		this.version = VERSION;
 		this.ui = new TUI(new ProcessTerminal(), this.settingsManager.getShowHardwareCursor(), getAgentDir());
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
@@ -491,6 +502,26 @@ export class InteractiveMode {
 			(message) => this.showError(message),
 			() => this.updateEditorBorderColor(),
 		);
+	}
+
+	private resetActiveModelScope(): void {
+		const cliPatterns = this.options.cliModelScopePatterns;
+		if (cliPatterns !== undefined) {
+			this.activeModelScope = { source: "cli", patterns: [...cliPatterns] };
+			return;
+		}
+
+		const settingsPatterns = this.settingsManager.getEnabledModels();
+		this.activeModelScope =
+			settingsPatterns && settingsPatterns.length > 0
+				? { source: "settings", patterns: [...settingsPatterns] }
+				: null;
+	}
+
+	private async rebindAfterRuntimeReplacement(): Promise<void> {
+		this.resetActiveModelScope();
+		await this.rebindCurrentSession({ renderBeforeBind: true });
+		this.showRuntimeDiagnostics(this.runtimeHost.diagnostics);
 	}
 
 	private getAutocompleteSourceTag(sourceInfo?: SourceInfo): string | undefined {
@@ -3174,6 +3205,22 @@ export class InteractiveMode {
 		return textBlocks.map((c) => (c as { text: string }).text).join("");
 	}
 
+	private showRuntimeDiagnostics(diagnostics: readonly AgentSessionRuntimeDiagnostic[]): void {
+		for (const diagnostic of diagnostics) {
+			switch (diagnostic.type) {
+				case "info":
+					this.showStatus(diagnostic.message);
+					break;
+				case "warning":
+					this.showWarning(diagnostic.message);
+					break;
+				case "error":
+					this.showError(diagnostic.message);
+					break;
+			}
+		}
+	}
+
 	/**
 	 * Show a status message in the chat.
 	 *
@@ -4469,26 +4516,27 @@ export class InteractiveMode {
 		const allModels = [...(await this.session.modelRuntime.getAvailable())];
 		const allModelIds = new Set(allModels.map((model) => `${model.provider}/${model.id}`));
 
-		const configuredPatterns = this.settingsManager.getEnabledModels() ?? [];
 		const sessionScopedModels = this.session.scopedModels;
-		if (allModels.length === 0 && configuredPatterns.length === 0 && sessionScopedModels.length === 0) {
+		if (!this.activeModelScope && sessionScopedModels.length > 0) {
+			this.activeModelScope = {
+				source: "session",
+				patterns: sessionScopedModels.map(({ model }) => `${model.provider}/${model.id}`),
+			};
+		}
+		if (allModels.length === 0 && !this.activeModelScope) {
 			this.showStatus("No models available");
 			return;
 		}
 
-		const configuredScope = await resolveModelScopeWithDiagnostics(configuredPatterns, this.session.modelRuntime);
-		const unresolvedPatterns = configuredScope.diagnostics
+		const activePatterns = this.activeModelScope?.patterns ?? [];
+		const activeScope = await resolveModelScopeWithDiagnostics(activePatterns, this.session.modelRuntime);
+		const unresolvedPatterns = activeScope.diagnostics
 			.filter((diagnostic) => diagnostic.code === "no-match")
 			.map((diagnostic) => diagnostic.pattern);
 		const currentEnabledIds: string[] | null =
-			sessionScopedModels.length > 0
-				? [...sessionScopedModels.map(({ model }) => `${model.provider}/${model.id}`), ...unresolvedPatterns]
-				: configuredPatterns.length > 0
-					? [
-							...configuredScope.scopedModels.map(({ model }) => `${model.provider}/${model.id}`),
-							...unresolvedPatterns,
-						]
-					: null;
+			this.activeModelScope === null
+				? null
+				: [...activeScope.scopedModels.map(({ model }) => `${model.provider}/${model.id}`), ...unresolvedPatterns];
 
 		// Helper to update session's scoped models (session-only, no persist)
 		const updateSessionModels = async (enabledIds: string[] | null) => {
@@ -4510,6 +4558,8 @@ export class InteractiveMode {
 				},
 				{
 					onChange: async (enabledIds) => {
+						const source = this.activeModelScope?.source ?? "session";
+						this.activeModelScope = enabledIds === null ? null : { source, patterns: [...enabledIds] };
 						await updateSessionModels(enabledIds);
 					},
 					onPersist: (enabledIds) => {

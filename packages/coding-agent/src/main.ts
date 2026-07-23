@@ -820,6 +820,7 @@ export async function main(args: string[], options?: MainOptions) {
 			initialImages,
 			initialMessages: parsed.messages,
 			verbose: parsed.verbose,
+			cliModelScopePatterns: parsed.models ? [...parsed.models] : undefined,
 		});
 		if (startupBenchmark) {
 			await interactiveMode.init();

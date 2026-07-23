@@ -4,6 +4,7 @@ import { type AutocompleteProvider, CombinedAutocompleteProvider } from "@earend
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { type Component, Container, type Focusable, TUI } from "../../tui/src/tui.ts";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { AgentSessionRuntimeDiagnostic } from "../src/core/agent-session-runtime.ts";
 import type { AutocompleteProviderFactory } from "../src/core/extensions/types.ts";
 import type { SourceInfo } from "../src/core/source-info.ts";
 import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
@@ -114,6 +115,50 @@ describe("InteractiveMode.showStatus", () => {
 		// adds spacer + text
 		expect(fakeThis.chatContainer.children).toHaveLength(5);
 		expect(renderLastLine(fakeThis.chatContainer)).toContain("STATUS_TWO");
+	});
+});
+
+describe("InteractiveMode.showRuntimeDiagnostics", () => {
+	test("reports diagnostics after rebinding a replacement runtime", async () => {
+		const diagnostics: AgentSessionRuntimeDiagnostic[] = [{ type: "warning", message: "warning" }];
+		const context = {
+			runtimeHost: { diagnostics },
+			resetActiveModelScope: vi.fn(),
+			rebindCurrentSession: vi.fn(),
+			showRuntimeDiagnostics: vi.fn(),
+		};
+		const rebindAfterRuntimeReplacement = Reflect.get(InteractiveMode.prototype, "rebindAfterRuntimeReplacement") as (
+			this: typeof context,
+		) => Promise<void>;
+
+		await rebindAfterRuntimeReplacement.call(context);
+
+		expect(context.resetActiveModelScope).toHaveBeenCalledOnce();
+		expect(context.rebindCurrentSession).toHaveBeenCalledWith({ renderBeforeBind: true });
+		expect(context.showRuntimeDiagnostics).toHaveBeenCalledWith(diagnostics);
+	});
+
+	test("routes replacement diagnostics by severity", () => {
+		const context = {
+			showStatus: vi.fn(),
+			showWarning: vi.fn(),
+			showError: vi.fn(),
+		};
+		const diagnostics: AgentSessionRuntimeDiagnostic[] = [
+			{ type: "info", message: "info" },
+			{ type: "warning", message: "warning" },
+			{ type: "error", message: "error" },
+		];
+		const showRuntimeDiagnostics = Reflect.get(InteractiveMode.prototype, "showRuntimeDiagnostics") as (
+			this: typeof context,
+			diagnostics: readonly AgentSessionRuntimeDiagnostic[],
+		) => void;
+
+		showRuntimeDiagnostics.call(context, diagnostics);
+
+		expect(context.showStatus).toHaveBeenCalledWith("info");
+		expect(context.showWarning).toHaveBeenCalledWith("warning");
+		expect(context.showError).toHaveBeenCalledWith("error");
 	});
 });
 
