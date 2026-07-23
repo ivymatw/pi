@@ -303,11 +303,6 @@ function formatLoginProviderCompletionDescription(provider: LoginProviderComplet
 	return provider.name === provider.id ? authTypes : `${provider.name} · ${authTypes}`;
 }
 
-type ActiveModelScope = {
-	source: "cli" | "settings" | "session";
-	patterns: string[];
-};
-
 /**
  * Options for InteractiveMode initialization.
  */
@@ -327,7 +322,7 @@ export interface InteractiveModeOptions {
 	/** Force verbose startup (overrides quietStartup setting) */
 	verbose?: boolean;
 	/** Explicit CLI model patterns, which override settings-backed scope patterns. */
-	cliModelScopePatterns?: string[];
+	cliModelScopePatterns?: readonly string[];
 }
 
 export class InteractiveMode {
@@ -440,7 +435,7 @@ export class InteractiveMode {
 	private options: InteractiveModeOptions;
 	private autoTrustOnReloadCwd: string | undefined;
 	private themeController: InteractiveThemeController;
-	private activeModelScope: ActiveModelScope | null = null;
+	private activeModelScopePatterns: string[] | null = null;
 
 	// Convenience accessors
 	private get session(): AgentSession {
@@ -460,7 +455,7 @@ export class InteractiveMode {
 		this.runtimeHost = runtimeHost;
 		this.options = options;
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
-		this.resetActiveModelScope();
+		this.resetActiveModelScopePatterns();
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.resetExtensionUI();
 		});
@@ -504,22 +499,13 @@ export class InteractiveMode {
 		);
 	}
 
-	private resetActiveModelScope(): void {
-		const cliPatterns = this.options.cliModelScopePatterns;
-		if (cliPatterns !== undefined) {
-			this.activeModelScope = { source: "cli", patterns: [...cliPatterns] };
-			return;
-		}
-
-		const settingsPatterns = this.settingsManager.getEnabledModels();
-		this.activeModelScope =
-			settingsPatterns && settingsPatterns.length > 0
-				? { source: "settings", patterns: [...settingsPatterns] }
-				: null;
+	private resetActiveModelScopePatterns(): void {
+		const patterns = this.options.cliModelScopePatterns ?? this.settingsManager.getEnabledModels();
+		this.activeModelScopePatterns = patterns?.length ? [...patterns] : null;
 	}
 
 	private async rebindAfterRuntimeReplacement(): Promise<void> {
-		this.resetActiveModelScope();
+		this.resetActiveModelScopePatterns();
 		await this.rebindCurrentSession({ renderBeforeBind: true });
 		this.showRuntimeDiagnostics(this.runtimeHost.diagnostics);
 	}
@@ -4517,24 +4503,21 @@ export class InteractiveMode {
 		const allModelIds = new Set(allModels.map((model) => `${model.provider}/${model.id}`));
 
 		const sessionScopedModels = this.session.scopedModels;
-		if (!this.activeModelScope && sessionScopedModels.length > 0) {
-			this.activeModelScope = {
-				source: "session",
-				patterns: sessionScopedModels.map(({ model }) => `${model.provider}/${model.id}`),
-			};
+		if (this.activeModelScopePatterns === null && sessionScopedModels.length > 0) {
+			this.activeModelScopePatterns = sessionScopedModels.map(({ model }) => `${model.provider}/${model.id}`);
 		}
-		if (allModels.length === 0 && !this.activeModelScope) {
+		if (allModels.length === 0 && this.activeModelScopePatterns === null) {
 			this.showStatus("No models available");
 			return;
 		}
 
-		const activePatterns = this.activeModelScope?.patterns ?? [];
+		const activePatterns = this.activeModelScopePatterns ?? [];
 		const activeScope = await resolveModelScopeWithDiagnostics(activePatterns, this.session.modelRuntime);
 		const unresolvedPatterns = activeScope.diagnostics
 			.filter((diagnostic) => diagnostic.code === "no-match")
 			.map((diagnostic) => diagnostic.pattern);
 		const currentEnabledIds: string[] | null =
-			this.activeModelScope === null
+			this.activeModelScopePatterns === null
 				? null
 				: [...activeScope.scopedModels.map(({ model }) => `${model.provider}/${model.id}`), ...unresolvedPatterns];
 
@@ -4558,8 +4541,7 @@ export class InteractiveMode {
 				},
 				{
 					onChange: async (enabledIds) => {
-						const source = this.activeModelScope?.source ?? "session";
-						this.activeModelScope = enabledIds === null ? null : { source, patterns: [...enabledIds] };
+						this.activeModelScopePatterns = enabledIds === null ? null : [...enabledIds];
 						await updateSessionModels(enabledIds);
 					},
 					onPersist: (enabledIds) => {

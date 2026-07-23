@@ -260,7 +260,7 @@ export function parseModelPattern(
  */
 export interface ModelScopeDiagnostic {
 	type: "warning";
-	code?: "no-match" | "invalid-thinking-level";
+	code: "no-match" | "invalid-thinking-level";
 	message: string;
 	pattern: string;
 }

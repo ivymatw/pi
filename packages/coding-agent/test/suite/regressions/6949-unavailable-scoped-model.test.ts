@@ -64,7 +64,7 @@ describe("issue #6949 unavailable scoped models", () => {
 		const selectors: ScopedModelsSelectorComponent[] = [];
 		const setEnabledModels = vi.fn();
 		const context = {
-			activeModelScope: { source: "settings" as const, patterns: ["fake/unavailable"] },
+			activeModelScopePatterns: ["fake/unavailable"],
 			session: {
 				modelRuntime: {
 					refresh: vi.fn(),
@@ -95,7 +95,7 @@ describe("issue #6949 unavailable scoped models", () => {
 		expect(stripAnsi(selector.render(100).join("\n"))).toContain("fake/unavailable [unavailable] ✗");
 
 		selector.handleInput("\r");
-		await vi.waitFor(() => expect(context.activeModelScope.patterns).toEqual([]));
+		await vi.waitFor(() => expect(context.activeModelScopePatterns).toEqual([]));
 		expect(setEnabledModels).not.toHaveBeenCalled();
 
 		await showModelsSelector.call(context);
@@ -116,7 +116,7 @@ describe("issue #6949 unavailable scoped models", () => {
 		const staleSettingsPattern = `${availableModel.provider}/settings-only-unavailable`;
 		let selector: ScopedModelsSelectorComponent | undefined;
 		const context = {
-			activeModelScope: { source: "cli" as const, patterns: [availableId] },
+			activeModelScopePatterns: [availableId],
 			session: {
 				modelRuntime: {
 					refresh: vi.fn(),

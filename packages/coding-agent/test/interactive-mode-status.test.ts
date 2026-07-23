@@ -123,7 +123,7 @@ describe("InteractiveMode.showRuntimeDiagnostics", () => {
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [{ type: "warning", message: "warning" }];
 		const context = {
 			runtimeHost: { diagnostics },
-			resetActiveModelScope: vi.fn(),
+			resetActiveModelScopePatterns: vi.fn(),
 			rebindCurrentSession: vi.fn(),
 			showRuntimeDiagnostics: vi.fn(),
 		};
@@ -133,7 +133,7 @@ describe("InteractiveMode.showRuntimeDiagnostics", () => {
 
 		await rebindAfterRuntimeReplacement.call(context);
 
-		expect(context.resetActiveModelScope).toHaveBeenCalledOnce();
+		expect(context.resetActiveModelScopePatterns).toHaveBeenCalledOnce();
 		expect(context.rebindCurrentSession).toHaveBeenCalledWith({ renderBeforeBind: true });
 		expect(context.showRuntimeDiagnostics).toHaveBeenCalledWith(diagnostics);
 	});
