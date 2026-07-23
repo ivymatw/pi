@@ -1,4 +1,4 @@
-import type { Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	Container,
 	type Focusable,
@@ -65,14 +65,20 @@ function getSortedIds(enabledIds: EnabledIds, allIds: string[]): string[] {
 	return [...enabledIds, ...allIds.filter((id) => !enabledSet.has(id))];
 }
 
-interface ModelItem {
-	fullId: string;
-	model: Model<any> | undefined;
-	enabled: boolean;
-}
+type ModelItem =
+	| {
+			kind: "available";
+			fullId: string;
+			model: Model<Api>;
+			enabled: boolean;
+	  }
+	| {
+			kind: "unavailable";
+			fullId: string;
+	  };
 
 export interface ModelsConfig {
-	allModels: Model<any>[];
+	allModels: Model<Api>[];
 	enabledModelIds: string[] | null;
 }
 
@@ -89,7 +95,7 @@ export interface ModelsCallbacks {
  * Changes are session-only until explicitly persisted with Ctrl+S.
  */
 export class ScopedModelsSelectorComponent extends Container implements Focusable {
-	private modelsById: Map<string, Model<any>> = new Map();
+	private modelsById: Map<string, Model<Api>> = new Map();
 	private allIds: string[] = [];
 	private enabledIds: EnabledIds = null;
 	private filteredItems: ModelItem[] = [];
@@ -152,11 +158,12 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 	}
 
 	private buildItems(): ModelItem[] {
-		return getSortedIds(this.enabledIds, this.allIds).map((id) => ({
-			fullId: id,
-			model: this.modelsById.get(id),
-			enabled: isEnabled(this.enabledIds, id),
-		}));
+		return getSortedIds(this.enabledIds, this.allIds).map((id): ModelItem => {
+			const model = this.modelsById.get(id);
+			return model
+				? { kind: "available", fullId: id, model, enabled: isEnabled(this.enabledIds, id) }
+				: { kind: "unavailable", fullId: id };
+		});
 	}
 
 	private getFooterText(): string {
@@ -184,10 +191,10 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		const query = this.searchInput.getValue();
 		const items = this.buildItems();
 		this.filteredItems = query
-			? fuzzyFilter(items, query, (i) =>
-					i.model
-						? getModelSearchText({ id: i.model.id, provider: i.model.provider, name: i.model.name })
-						: i.fullId,
+			? fuzzyFilter(items, query, (item) =>
+					item.kind === "available"
+						? getModelSearchText({ id: item.model.id, provider: item.model.provider, name: item.model.name })
+						: item.fullId,
 				)
 			: items;
 		this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.filteredItems.length - 1));
@@ -218,16 +225,20 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 			const item = this.filteredItems[i]!;
 			const isSelected = i === this.selectedIndex;
 			const prefix = isSelected ? theme.fg("accent", "→ ") : "  ";
-			const id = item.model?.id ?? item.fullId;
+			const id = item.kind === "available" ? item.model.id : item.fullId;
 			const modelText = isSelected ? theme.fg("accent", id) : id;
-			const providerBadge = theme.fg("muted", item.model ? ` [${item.model.provider}]` : " [unavailable]");
-			const status = item.model
-				? allEnabled
-					? ""
-					: item.enabled
-						? theme.fg("success", " ✓")
-						: theme.fg("dim", " ✗")
-				: theme.fg("dim", " ✗");
+			const providerBadge = theme.fg(
+				"muted",
+				item.kind === "available" ? ` [${item.model.provider}]` : " [unavailable]",
+			);
+			const status =
+				item.kind === "unavailable"
+					? theme.fg("dim", " ✗")
+					: allEnabled
+						? ""
+						: item.enabled
+							? theme.fg("success", " ✓")
+							: theme.fg("dim", " ✗");
 			this.listContainer.addChild(new Text(`${prefix}${modelText}${providerBadge}${status}`, 0, 0));
 		}
 
@@ -243,7 +254,10 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 			this.listContainer.addChild(new Spacer(1));
 			this.listContainer.addChild(
 				new Text(
-					theme.fg("muted", `  ${selected.model ? `Model Name: ${selected.model.name}` : "Model unavailable"}`),
+					theme.fg(
+						"muted",
+						`  ${selected.kind === "available" ? `Model Name: ${selected.model.name}` : "Model unavailable"}`,
+					),
 					0,
 					0,
 				),
@@ -325,7 +339,7 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		// Toggle provider of current item
 		if (kb.matches(data, "app.models.toggleProvider")) {
 			const item = this.filteredItems[this.selectedIndex];
-			if (item?.model) {
+			if (item?.kind === "available") {
 				const provider = item.model.provider;
 				const providerIds = this.allIds.filter((id) => this.modelsById.get(id)!.provider === provider);
 				const allEnabled = providerIds.every((id) => isEnabled(this.enabledIds, id));
